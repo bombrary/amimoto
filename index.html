@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>amimoto — ネットワーク図エディタ</title>
+<style>
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; background: #F1F5F9; color: #1E293B; }
+.app { display: flex; flex-direction: column; height: 100vh; }
+.toolbar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: #fff; border-bottom: 1px solid #E2E8F0; flex-wrap: wrap; }
+.toolbar .title { font-weight: 700; margin-right: 8px; }
+.toolbar .spacer { flex: 1; }
+.toolbar button { padding: 6px 10px; border: 1px solid #CBD5E1; background: #fff; border-radius: 6px; cursor: pointer; font-size: 13px; font-family: inherit; }
+.toolbar button:hover:not(:disabled) { background: #F1F5F9; }
+.toolbar button:disabled { opacity: .4; cursor: default; }
+.snap-toggle { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+.palette { display: flex; gap: 6px; align-items: center; padding: 6px 12px; background: #F8FAFC; border-bottom: 1px solid #E2E8F0; flex-wrap: wrap; }
+.palette .palette-label { font-size: 12px; color: #64748B; margin-right: 2px; }
+.palette .spacer { flex: 1; }
+.palette .chip { padding: 4px 9px; border: 1px solid #CBD5E1; background: #fff; border-radius: 999px; cursor: pointer; font-size: 12px; font-family: inherit; }
+.palette .chip:hover { background: #EFF6FF; border-color: #93C5FD; }
+.palette .chip.active { background: #F59E0B; border-color: #F59E0B; color: #fff; font-weight: 700; }
+.palette .chip.active:hover { background: #D97706; border-color: #D97706; }
+.palette .hint { font-size: 12px; color: #94A3B8; }
+.palette .actions { display: inline-flex; gap: 6px; align-items: center; }
+.palette .actions .sel { font-size: 12px; color: #92400E; background: #FEF3C7; padding: 3px 8px; border-radius: 4px; font-family: "SF Mono", Menlo, Consolas, monospace; }
+.palette .actions button { padding: 4px 10px; border: 1px solid #CBD5E1; background: #fff; border-radius: 6px; cursor: pointer; font-size: 12px; font-family: inherit; }
+.palette .actions button:hover { background: #F1F5F9; }
+.main { display: flex; flex: 1; min-height: 0; }
+.props { width: 240px; flex-shrink: 0; border-left: 1px solid #E2E8F0; background: #fff; padding: 12px; overflow: auto; }
+.props .props-title { display: inline-block; font: 700 13px "SF Mono", Menlo, Consolas, monospace; background: #FEF3C7; color: #92400E; padding: 4px 8px; border-radius: 4px; margin-bottom: 12px; }
+.props .field { display: block; margin-bottom: 10px; }
+.props .field > span { display: block; font-size: 12px; color: #64748B; margin-bottom: 3px; }
+.props select, .props textarea { width: 100%; padding: 5px 6px; border: 1px solid #CBD5E1; border-radius: 6px; background: #fff; font-family: inherit; font-size: 13px; line-height: 1.5; }
+.props textarea { resize: vertical; }
+.props .swatches { display: flex; flex-wrap: wrap; gap: 4px; }
+.props .swatch { width: 26px; height: 26px; padding: 0; border: 1px solid #CBD5E1; border-radius: 5px; background-color: #fff; cursor: pointer; }
+.props .swatch.none { background-image: linear-gradient(to top right, transparent 46%, #EF4444 46%, #EF4444 54%, transparent 54%); }
+.props .swatch.active { border-color: #1E293B; box-shadow: 0 0 0 2px #1E293B inset; }
+.props .props-hint { margin: 14px 0 0; font-size: 11px; line-height: 1.7; color: #94A3B8; }
+.editor { width: 380px; display: flex; flex-direction: column; border-right: 1px solid #E2E8F0; background: #fff; }
+.pane-head { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; padding: 4px 6px 4px 12px; font-size: 12px; color: #64748B; background: #F8FAFC; border-bottom: 1px solid #E2E8F0; }
+.pane-fold { border: none; background: none; cursor: pointer; font: 15px/1 inherit; color: #64748B; padding: 3px 8px; border-radius: 5px; }
+.pane-fold:hover { background: #E2E8F0; color: #1E293B; }
+.props-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; margin-bottom: 12px; }
+.props-head .props-title { margin-bottom: 0; }
+.rail { width: 26px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px 0; border: none; background: #F8FAFC; cursor: pointer; font-family: inherit; }
+.rail:hover { background: #EFF6FF; }
+.rail-left { border-right: 1px solid #E2E8F0; }
+.rail-right { border-left: 1px solid #E2E8F0; }
+.rail-arrow { font-size: 14px; color: #64748B; }
+.rail-label { writing-mode: vertical-rl; font-size: 11px; color: #64748B; letter-spacing: .12em; }
+.editor textarea { flex: 1; border: none; resize: none; padding: 12px; font: 13px/1.6 "SF Mono", Menlo, Consolas, monospace; outline: none; }
+.errors { margin: 0; padding: 8px 12px 8px 28px; background: #FEF2F2; color: #B91C1C; font-size: 12px; max-height: 30%; overflow: auto; }
+.help { border-top: 1px solid #E2E8F0; padding: 6px 12px; font-size: 12px; color: #475569; }
+.help pre { margin: 6px 0 4px; font: 11px/1.7 "SF Mono", Menlo, Consolas, monospace; }
+.canvas-pane { flex: 1; overflow: auto; padding: 16px; }
+#diagram { background: #fff; border: 1px solid #E2E8F0; border-radius: 8px; user-select: none; -webkit-user-select: none; }
+.label-edit { width: 100%; height: 100%; box-sizing: border-box; padding: 5px 7px; border: 2px solid #F59E0B; border-radius: 5px; background: #fff; font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; font-size: 13px; line-height: 1.5; text-align: center; resize: none; outline: none; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #1E293B; color: #fff; padding: 10px 18px; border-radius: 8px; font-size: 13px; box-shadow: 0 4px 12px rgba(0,0,0,.25); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script src="elm.js"></script>
+<script>
+var STORAGE_KEY = 'amimoto-doc';
+
+function b64encode(s) {
+  var bytes = new TextEncoder().encode(s);
+  var bin = '';
+  for (var i = 0; i < bytes.length; i++) { bin += String.fromCharCode(bytes[i]); }
+  return btoa(bin);
+}
+
+function b64decode(s) {
+  var bin = atob(s);
+  var bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+  return new TextDecoder().decode(bytes);
+}
+
+var fromUrl = null;
+var m = location.hash.match(/^#d=(.+)$/);
+if (m) {
+  try { fromUrl = b64decode(decodeURIComponent(m[1])); } catch (e) { /* 壊れたハッシュは無視 */ }
+}
+
+var app = Elm.Main.init({
+  node: document.getElementById('app'),
+  flags: { stored: localStorage.getItem(STORAGE_KEY), fromUrl: fromUrl }
+});
+
+app.ports.persist.subscribe(function (json) {
+  try { localStorage.setItem(STORAGE_KEY, json); } catch (e) { /* 容量超過は諶める */ }
+});
+
+// 白紙に戻したとき。#d=... を残しておくと、リロードで図が生き返る。
+app.ports.clearHash.subscribe(function () {
+  history.replaceState(null, '', location.pathname);
+});
+
+app.ports.shareUrl.subscribe(function (json) {
+  var hash = '#d=' + encodeURIComponent(b64encode(json));
+  history.replaceState(null, '', hash);
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(location.href).catch(function () {});
+  }
+});
+
+function isTextField(el) {
+  return !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
+}
+
+// HTML に直接書かれた SVG は xmlns を省けるが、data URI として単体で
+// 読ませると名前空間がないだけで「SVG ではない」と見なされて何も出ない。
+// devicon のような埋め込み前提のアイコンは大抵持っていないので、ここで補う。
+function withSvgNamespace(text) {
+  var out = text;
+  if (!/\sxmlns\s*=/i.test(out)) {
+    out = out.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  if (/xlink:/i.test(out) && !/xmlns:xlink\s*=/i.test(out)) {
+    out = out.replace(/<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+  }
+  return out;
+}
+
+// SVG が <title> を持っていればそれを名前にする。
+function svgTitle(text) {
+  var m = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+  return m ? m[1].trim() : '';
+}
+
+// URL の末尾から拡張子を除いた名前を取る。
+function urlName(url) {
+  var last = url.split('?')[0].split('#')[0].split('/').pop() || 'icon';
+  return last.replace(/\.[^.]+$/, '');
+}
+
+// Ctrl+V で画像を貼る。拾うのは 3 通り——画像そのもの、SVG のマークアップ、
+// 画像の URL。ただの文章のペーストは邪魔しない。
+document.addEventListener('paste', function (e) {
+  var data = e.clipboardData;
+  if (!data) { return; }
+
+  var items = data.items || [];
+  for (var i = 0; i < items.length; i++) {
+    if (items[i].kind !== 'file' || items[i].type.indexOf('image/') !== 0) { continue; }
+    var file = items[i].getAsFile();
+    if (!file) { continue; }
+    e.preventDefault();
+    var reader = new FileReader();
+    reader.onload = function () {
+      app.ports.imagePasted.send({
+        // スクリーンショットは名前を持たないことがあるので、ここで付ける。
+        name: file.name || 'pasted',
+        dataUrl: reader.result
+      });
+    };
+    reader.readAsDataURL(file);
+    return;
+  }
+
+  // 入力欄に打っている最中は、テキストはテキストのまま扱う。
+  if (isTextField(document.activeElement)) { return; }
+  var text = (data.getData('text/plain') || '').trim();
+
+  // devicon のようなアイコン集から <svg> ごとコピーしてきた場合。
+  if (text.slice(0, 4).toLowerCase() === '<svg') {
+    e.preventDefault();
+    app.ports.imagePasted.send({
+      name: svgTitle(text) || 'icon',
+      dataUrl: 'data:image/svg+xml;base64,' + b64encode(withSvgNamespace(text))
+    });
+    return;
+  }
+
+  // 画像の URL。取りに行って data URI に変える——外部参照のままだと
+  // 書き出した SVG を持ち出したときに絵が消える。
+  if (/^https?:\/\/\S+\.(svg|png|jpe?g|gif|webp)(\?\S*)?$/i.test(text)) {
+    e.preventDefault();
+    fetch(text)
+      .then(function (res) { return res.ok ? res.blob() : Promise.reject(); })
+      .then(function (blob) {
+        var reader = new FileReader();
+        reader.onload = function () {
+          app.ports.imagePasted.send({ name: urlName(text), dataUrl: reader.result });
+        };
+        reader.readAsDataURL(blob);
+      })
+      .catch(function () {
+        // 取れなかったことを Elm 側に伝える。無反応だと原因が分からない。
+        app.ports.imagePasted.send({ name: urlName(text), dataUrl: '' });
+      });
+  }
+});
+
+app.ports.exportSvg.subscribe(function (mode) {
+  var src = document.getElementById('diagram');
+  if (!src) { return; }
+  var clone = src.cloneNode(true);
+  clone.querySelectorAll('.editor-only').forEach(function (el) { el.remove(); });
+  var vb = src.getAttribute('data-export-viewbox');
+  if (vb) {
+    var parts = vb.split(' ').map(Number);
+    clone.setAttribute('viewBox', vb);
+    clone.setAttribute('width', parts[2]);
+    clone.setAttribute('height', parts[3]);
+  }
+  clone.removeAttribute('data-export-viewbox');
+  clone.removeAttribute('id');
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  // 落とした画像は xlink:href で埋まっているので、宣言がないと単体の
+  // SVG ファイルにしたときに絵が出ない。
+  clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+  var text = new XMLSerializer().serializeToString(clone);
+  if (mode === 'download') {
+    var blob = new Blob([text], { type: 'image/svg+xml' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'network-diagram.svg';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } else if (navigator.clipboard) {
+    navigator.clipboard.writeText(text).catch(function () {});
+  }
+});
+</script>
+</body>
+</html>
