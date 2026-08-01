@@ -229,6 +229,9 @@ segment s dir=v        線分を縦に立てる（既定は横）
 segment s at=tr        線分の名前の位置（l/r/tl/tr/bl/br）
 segment s rot=-90      名前の傾き（度）。rot=0 で必ず横書き
 group gw "名前" { ... }  囲う
+port p1 "1" on=sw      四角に口を付ける（囲いの中なら不要）
+port p1 "1" at=l       口を乗せる辺（t/b/l/r、既定は下）
+port p1 "1" mount=out  辺をまたがせる（既定は内側）
 "a\\nb"               ラベルを改行
 
 種別:
@@ -236,6 +239,7 @@ group gw "名前" { ... }  囲う
   cloud    雲（internet も同じ）
   segment  セグメントの横棒
   group    囲い（{ } で中身を書く）
+  port     口（囲いや四角の辺に並ぶ）
   router switch firewall
   server pc storage    機器アイコン
   image    画像（キャンバスに落とすか Ctrl+V）
@@ -347,6 +351,8 @@ type Msg
     | SetShape String
     | SetAt String
     | SetDir String
+    | SetOn String
+    | SetMount String
     | SetRot String
     | BeginLabelEdit String
     | LabelEditInput String
@@ -511,18 +517,28 @@ updateInner msg model =
                     ( leaveGroups leaving (pushHistory OtherEdit model), Cmd.none )
 
         DeleteSelected ->
-            if List.isEmpty model.selected then
-                ( model, Cmd.none )
+            case model.selectedEdge of
+                -- 接続線を選んでいるならそれを切る。選べるものには同じキーが
+                -- 効いてほしい——線だけ別のボタンを探させるのは不揃い。
+                Just edge ->
+                    ( setDsl (DslEdit.removeEdge edge.from edge.to model.doc.dsl)
+                        (pushHistory OtherEdit { model | selectedEdge = Nothing })
+                    , Cmd.none
+                    )
 
-            else
-                let
-                    newDsl =
-                        List.foldl (removeOne model) model.doc.dsl model.selected
+                Nothing ->
+                    if List.isEmpty model.selected then
+                        ( model, Cmd.none )
 
-                    m =
-                        setDsl newDsl (pushHistory OtherEdit model)
-                in
-                ( { m | selected = [] }, Cmd.none )
+                    else
+                        let
+                            newDsl =
+                                List.foldl (removeOne model) model.doc.dsl model.selected
+
+                            m =
+                                setDsl newDsl (pushHistory OtherEdit model)
+                        in
+                        ( { m | selected = [] }, Cmd.none )
 
         ClearSelection ->
             -- Esc は「今やっていることをやめる」。配置モードも抜ける。
@@ -735,6 +751,13 @@ updateInner msg model =
 
         SetDir value ->
             ( editProps (\p -> { p | dir = value }) model, Cmd.none )
+
+        SetOn value ->
+            -- 空の選択肢は「囲いの所属に任せる」。行から on= ごと消える。
+            ( editProps (\p -> { p | on = value }) model, Cmd.none )
+
+        SetMount value ->
+            ( editProps (\p -> { p | mount = value }) model, Cmd.none )
 
         SetRot value ->
             -- 空の選択肢は「自動に戻す」。行から rot= ごと消える。
@@ -1045,6 +1068,12 @@ isGroup model id =
         |> List.any (\n -> n.id == id && Shape.styleFor n.kind == Shape.GroupStyle)
 
 
+isPort : Model -> String -> Bool
+isPort model id =
+    model.graph.nodes
+        |> List.any (\n -> n.id == id && Shape.styleFor n.kind == Shape.PortStyle)
+
+
 {-| 囲いは中身ごと消すと失うものが大きいので、枠だけ外す。
 -}
 removeOne : Model -> String -> String -> String
@@ -1319,20 +1348,57 @@ dropIntoGroups d model =
             scene =
                 sceneOf model
 
+            -- ポートは四角や雲にも付くので、囲いだけでなく覆っている図形を見る。
+            -- 口は自分で位置を持てないから、落とした場所は「どの辺に寄せるか」
+            -- として拾う——そうしないとドラッグの細かい位置が捨てられる。
+            hostFor id spot =
+                if isPort model id then
+                    portHostAt model scene id spot
+                        |> Maybe.map
+                            (\( host, intoGroup ) ->
+                                { id = host
+                                , intoGroup = intoGroup
+                                , side =
+                                    Scene.boxOf scene host
+                                        |> Maybe.map (\b -> nearestSide b spot)
+                                        |> Maybe.withDefault ""
+                                }
+                            )
+
+                else
+                    groupAt scene spot
+                        |> Maybe.map
+                            (\gid -> { id = gid, intoGroup = True, side = "" })
+
             landing id =
                 if groupOf model id /= "" then
                     Nothing
 
                 else
                     Dict.get id model.doc.layout
-                        |> Maybe.andThen (groupAt scene)
-                        |> Maybe.map (Tuple.pair id)
+                        |> Maybe.andThen (hostFor id)
+                        |> Maybe.map (\host -> ( id, host ))
 
             arrivals =
                 List.filterMap landing d.targets
 
-            settle ( id, gid ) acc =
-                setDsl (DslEdit.moveIntoGroup id (Just gid) acc.doc.dsl) acc
+            -- 囲いは { } の中へ行を移し、四角は on= で名指しする。
+            -- at= を触るのはポートのときだけ——セグメントの at= は
+            -- 名前の置き場所で、意味が違う。
+            settle ( id, host ) acc =
+                let
+                    moved =
+                        if host.intoGroup then
+                            setDsl (DslEdit.moveIntoGroup id (Just host.id) acc.doc.dsl) acc
+
+                        else
+                            setDsl (DslEdit.setNodeOn id host.id acc.doc.dsl) acc
+                in
+                if isPort model id then
+                    setDsl (DslEdit.setNodeAt id host.side moved.doc.dsl) moved
+
+                else
+                    moved
         in
         List.foldl settle model arrivals
 
@@ -1377,17 +1443,30 @@ lockedAxisOf scene id =
             Nothing
 
 
-{-| 囲いに属しているものを外へ出す。属していないものはそのまま。
+{-| 親から引き剥がす。囲いの中身なら外へ出し、四角に付いたポートなら
+on= を外す。どちらも属していなければそのまま。
+
+ポートは親がいる間位置を親の辺から取るので、ここで外しておかないと
+ドラッグしても手元についてこない。
+
 -}
 leaveGroups : List String -> Model -> Model
 leaveGroups ids model =
     List.foldl
         (\id acc ->
-            if groupOf acc id /= "" then
-                setDsl (DslEdit.moveIntoGroup id Nothing acc.doc.dsl) acc
+            let
+                left =
+                    if groupOf acc id /= "" then
+                        setDsl (DslEdit.moveIntoGroup id Nothing acc.doc.dsl) acc
+
+                    else
+                        acc
+            in
+            if onOf left id /= "" then
+                setDsl (DslEdit.setNodeOn id "" left.doc.dsl) left
 
             else
-                acc
+                left
         )
         model
         ids
@@ -1413,6 +1492,86 @@ groupOf model id =
         |> List.head
         |> Maybe.map .group
         |> Maybe.withDefault ""
+
+
+{-| ポートが名指ししている相手。名指ししていなければ空。
+-}
+onOf : Model -> String -> String
+onOf model id =
+    model.graph.nodes
+        |> List.filter (\n -> n.id == id)
+        |> List.head
+        |> Maybe.map .on
+        |> Maybe.withDefault ""
+
+
+{-| 口を乗せられる種別か。アイコンは形が固定で、口を並べるために
+広げると絵が歪むので除く。
+-}
+canHostPort : String -> Bool
+canHostPort kind =
+    case Shape.styleFor kind of
+        Shape.BoxStyle ->
+            True
+
+        Shape.CloudStyle ->
+            True
+
+        Shape.GroupStyle ->
+            True
+
+        _ ->
+            False
+
+
+{-| 落とした点から一番近い辺。下辺は既定なので空を返し、行に at= を
+書かずに済ませる。
+
+図形の真ん中に落としてもどれかの辺には寄る——口は必ず辺に乗るものだから、
+「どこにも寄らない」という答えはない。
+
+-}
+nearestSide : Scene.Box -> Point -> String
+nearestSide box ( x, y ) =
+    [ ( "t", y - box.minY )
+    , ( "", box.maxY - y )
+    , ( "l", x - box.minX )
+    , ( "r", box.maxX - x )
+    ]
+        |> List.sortBy Tuple.second
+        |> List.head
+        |> Maybe.map Tuple.first
+        |> Maybe.withDefault ""
+
+
+{-| その点を覆っている、口を乗せられる図形。囲いより内側のものを先に見る
+——囲いの中の四角に落としたなら、囲いではなく四角に付けたいはず。
+-}
+portHostAt : Model -> Scene.Scene -> String -> Point -> Maybe ( String, Bool )
+portHostAt model scene self ( x, y ) =
+    let
+        covering =
+            model.graph.nodes
+                |> List.filter (\n -> n.id /= self && canHostPort n.kind)
+                |> List.filterMap
+                    (\n ->
+                        Scene.boxOf scene n.id
+                            |> Maybe.andThen
+                                (\b ->
+                                    if x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY then
+                                        Just ( n.id, Shape.styleFor n.kind == Shape.GroupStyle )
+
+                                    else
+                                        Nothing
+                                )
+                    )
+    in
+    case List.filter (\( _, isGroupHost ) -> not isGroupHost) covering of
+        inner :: _ ->
+            Just inner
+
+        [] ->
+            List.head covering
 
 
 {-| 一緒に動かすもの。選択中のものをつかんだら選択中を全部、
@@ -1605,6 +1764,8 @@ setLabelOf id text model =
                     , dir = node.dir
                     , rot = node.rot
                     , fill = node.fill
+                    , on = node.on
+                    , mount = node.mount
                     }
                     model.doc.dsl
                 )
@@ -1659,6 +1820,8 @@ editProps change model =
                         , dir = node.dir
                         , rot = node.rot
                         , fill = node.fill
+                        , on = node.on
+                        , mount = node.mount
                         }
             in
             setDsl (DslEdit.setNodeProps node.id props model.doc.dsl)
@@ -2138,7 +2301,7 @@ viewEdgeProperties edge =
             , input [ HA.value edge.label, HE.onInput SetEdgeMidLabel, HA.placeholder "1G など" ] []
             ]
         , p [ HA.class "props-hint" ]
-            [ text "端の注記はその機器側に、線のラベルは真ん中に出る。Esc で選択解除。" ]
+            [ text "端の注記はその機器側に、線のラベルは真ん中に出る。Delete で切断、Esc で選択解除。" ]
         ]
 
 
@@ -2182,6 +2345,9 @@ viewNodeProperties model =
                     , swatchPicker SetColor Shape.colorFor propColors node.color
                     ]
                 , shapeField node
+                , portParentField model node
+                , portSideField node
+                , portMountField node
                 , dirField node
                 , labelSpotField node
                 , rotField node
@@ -2195,8 +2361,7 @@ viewNodeProperties model =
                         (optionsOf propWeights (weightValue node.weight))
                     ]
                 , linkField node
-                , p [ HA.class "props-hint" ]
-                    [ text "右の ○ からドラッグで接続。右下の □ で大きさ。Delete で削除、Esc で選択解除。" ]
+                , p [ HA.class "props-hint" ] [ text (propsHint node) ]
                 ]
 
 
@@ -2221,6 +2386,105 @@ propShapes : List ( String, String )
 propShapes =
     [ ( "", "角丸" )
     , ( "square", "直角" )
+    ]
+
+
+{-| 選んでいるものに合わせた一行の手引き。ポートは大きさも位置も
+親から決まるので、普通の図形とはできることが違う。
+-}
+propsHint : Dsl.Node -> String
+propsHint node =
+    if Shape.styleFor node.kind == Shape.PortStyle then
+        "Shift+ドラッグで付け替え。離した位置で相手と辺が決まる。Delete で削除。"
+
+    else
+        "右の ○ からドラッグで接続。右下の □ で大きさ。Delete で削除、Esc で選択解除。"
+
+
+{-| ポートを付ける相手。囲いの中に置いたならその囲いに付くので、
+選ばないのが既定。四角に付けるときだけ名指しする。
+-}
+portParentField : Model -> Dsl.Node -> Html Msg
+portParentField model node =
+    if Shape.styleFor node.kind == Shape.PortStyle then
+        label [ HA.class "field" ]
+            [ span [] [ text "付ける相手" ]
+            , select [ HE.onInput SetOn ] (optionsOf (portParents model node) node.on)
+            ]
+
+    else
+        text ""
+
+
+{-| 口を乗せられるもの。自分と他のポートは除く。
+-}
+portParents : Model -> Dsl.Node -> List ( String, String )
+portParents model node =
+    let
+        inherited =
+            if node.group == "" then
+                "（なし）"
+
+            else
+                node.group ++ "（囲いの所属）"
+    in
+    ( "", inherited )
+        :: (model.graph.nodes
+                |> List.filter
+                    (\n ->
+                        n.id
+                            /= node.id
+                            && Shape.styleFor n.kind
+                            /= Shape.PortStyle
+                            && Shape.styleFor n.kind
+                            /= Shape.SegmentStyle
+                    )
+                |> List.map (\n -> ( n.id, n.id ))
+           )
+
+
+{-| 口を乗せる辺。セグメントの名前の位置と同じ at= を使う——
+どちらも「形のどこに寄せるか」だから。
+-}
+portSideField : Dsl.Node -> Html Msg
+portSideField node =
+    if Shape.styleFor node.kind == Shape.PortStyle then
+        label [ HA.class "field" ]
+            [ span [] [ text "辺" ]
+            , select [ HE.onInput SetAt ] (optionsOf propPortSides node.at)
+            ]
+
+    else
+        text ""
+
+
+propPortSides : List ( String, String )
+propPortSides =
+    [ ( "", "下" )
+    , ( "t", "上" )
+    , ( "l", "左" )
+    , ( "r", "右" )
+    ]
+
+
+{-| 辺の内側に収めるか、またいで外へ出すか。
+-}
+portMountField : Dsl.Node -> Html Msg
+portMountField node =
+    if Shape.styleFor node.kind == Shape.PortStyle then
+        label [ HA.class "field" ]
+            [ span [] [ text "収まり" ]
+            , select [ HE.onInput SetMount ] (optionsOf propPortMounts node.mount)
+            ]
+
+    else
+        text ""
+
+
+propPortMounts : List ( String, String )
+propPortMounts =
+    [ ( "", "内側" )
+    , ( "out", "辺をまたぐ" )
     ]
 
 

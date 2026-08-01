@@ -11,6 +11,8 @@ module DslEdit exposing
     , removeNode
     , sendToBack
     , setEdgeLabels
+    , setNodeAt
+    , setNodeOn
     , setNodeProps
     , setNodeSize
     , uniqueId
@@ -42,6 +44,8 @@ type alias Props =
     , dir : String
     , rot : Maybe Float
     , fill : String
+    , on : String
+    , mount : String
     }
 
 
@@ -56,7 +60,7 @@ addNode spec source =
 
         text suffix =
             declText
-                { kind = spec.kind, label = spec.label, color = "", weight = Nothing, link = Nothing, shape = "", at = "", dir = "", rot = Nothing, fill = "" }
+                { kind = spec.kind, label = spec.label, color = "", weight = Nothing, link = Nothing, shape = "", at = "", dir = "", rot = Nothing, fill = "", on = "", mount = "" }
                 spec.size
                 spec.id
                 suffix
@@ -95,7 +99,7 @@ addGroup spec source =
 
         header =
             declText
-                { kind = "group", label = spec.label, color = "", weight = Nothing, link = Nothing, shape = "", at = "", dir = "", rot = Nothing, fill = "" }
+                { kind = "group", label = spec.label, color = "", weight = Nothing, link = Nothing, shape = "", at = "", dir = "", rot = Nothing, fill = "", on = "", mount = "" }
                 Nothing
                 spec.id
                 " {"
@@ -472,6 +476,38 @@ setNodeSize id size source =
     rewriteDecl id (\n -> ( propsOf n, size )) source
 
 
+{-| ポートを乗せる辺だけを差し替える。空文字列で at= ごと消える。
+-}
+setNodeAt : String -> String -> String -> String
+setNodeAt id spot source =
+    rewriteDecl id
+        (\n ->
+            let
+                props =
+                    propsOf n
+            in
+            ( { props | at = spot }, n.size )
+        )
+        source
+
+
+{-| ポートを付ける相手だけを差し替える。空文字列で on= ごと消える。
+四角への付け替えは囲いのように行を移す必要がないので、
+属性を書き換えるだけで済む。
+-}
+setNodeOn : String -> String -> String -> String
+setNodeOn id owner source =
+    rewriteDecl id
+        (\n ->
+            let
+                props =
+                    propsOf n
+            in
+            ( { props | on = owner }, n.size )
+        )
+        source
+
+
 propsOf : Dsl.LineNode -> Props
 propsOf n =
     { kind = n.kind
@@ -484,6 +520,8 @@ propsOf n =
     , dir = n.dir
     , rot = n.rot
     , fill = n.fill
+    , on = n.on
+    , mount = n.mount
     }
 
 
@@ -593,6 +631,21 @@ declText props size id suffix =
             else
                 " fill=" ++ props.fill
 
+        onPart =
+            if props.on == "" then
+                ""
+
+            else
+                " on=" ++ props.on
+
+        -- 既定の in は書かない。属性が溜まると行が読みにくくなる。
+        mountPart =
+            if props.mount == "" || props.mount == "in" then
+                ""
+
+            else
+                " mount=" ++ props.mount
+
         colorPart =
             if props.color == "" then
                 ""
@@ -600,7 +653,7 @@ declText props size id suffix =
             else
                 " : " ++ props.color
     in
-    props.kind ++ " " ++ id ++ labelPart ++ sizeText size ++ weightPart ++ linkPart ++ shapePart ++ atPart ++ dirPart ++ rotPart ++ fillPart ++ colorPart ++ suffix
+    props.kind ++ " " ++ id ++ labelPart ++ sizeText size ++ weightPart ++ linkPart ++ shapePart ++ atPart ++ dirPart ++ rotPart ++ fillPart ++ onPart ++ mountPart ++ colorPart ++ suffix
 
 
 {-| 3 を「3」と書き、1.5 は「1.5」のまま残す。

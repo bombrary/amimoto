@@ -44,6 +44,13 @@ type alias Node =
     , dir : String
     , rot : Maybe Float
     , fill : String
+
+    -- ポートが付く相手（on=）。囲いの { } の中なら所属から決まるが、
+    -- 四角に付けるときは名指しする。
+    , on : String
+
+    -- 辺の内側に収めるか（既定）、辺をまたがせるか（mount=out）。
+    , mount : String
     }
 
 
@@ -238,6 +245,13 @@ type alias LineNode =
     , dir : String
     , rot : Maybe Float
     , fill : String
+
+    -- ポートが付く相手（on=）。囲いの { } の中なら所属から決まるが、
+    -- 四角に付けるときは名指しする。
+    , on : String
+
+    -- 辺の内側に収めるか（既定）、辺をまたがせるか（mount=out）。
+    , mount : String
     }
 
 
@@ -300,6 +314,8 @@ lineNodeOf nodes =
             , dir = ""
             , rot = Nothing
             , fill = ""
+            , on = ""
+            , mount = ""
             }
 
         first :: _ ->
@@ -315,6 +331,8 @@ lineNodeOf nodes =
             , dir = first.dir
             , rot = first.rot
             , fill = first.fill
+            , on = first.on
+            , mount = first.mount
             }
 
 
@@ -485,8 +503,14 @@ parseNodeBody tokens =
                 ( rotation, afterRot ) =
                     extractWord parseRot afterDir
 
-                ( fillName, rest ) =
+                ( fillName, afterFill ) =
                     extractWord parseFill afterRot
+
+                ( onName, afterOn ) =
+                    extractWord parseOn afterFill
+
+                ( mountName, rest ) =
+                    extractWord parseMount afterOn
             in
             case rest of
                 [] ->
@@ -507,6 +531,8 @@ parseNodeBody tokens =
                           , dir = Maybe.withDefault "" direction
                           , rot = rotation
                           , fill = Maybe.withDefault "" fillName
+                          , on = Maybe.withDefault "" onName
+                          , mount = Maybe.withDefault "" mountName
                           }
                         ]
 
@@ -541,6 +567,8 @@ parseNodeBody tokens =
                                     , dir = Maybe.withDefault "" direction
                                     , rot = rotation
                                     , fill = Maybe.withDefault "" fillName
+                                    , on = Maybe.withDefault "" onName
+                                    , mount = Maybe.withDefault "" mountName
                                     }
                                 )
                                 ids
@@ -642,6 +670,40 @@ parseDir : String -> Maybe String
 parseDir word =
     if String.startsWith "dir=" word then
         case String.dropLeft 4 word of
+            "" ->
+                Nothing
+
+            value ->
+                Just value
+
+    else
+        Nothing
+
+
+{-| 「on=sw」でポートを付ける相手を名指しする。囲いの { } の中に
+書けば所属から決まるので、四角に付けるときだけ必要になる。
+-}
+parseOn : String -> Maybe String
+parseOn word =
+    if String.startsWith "on=" word then
+        case String.dropLeft 3 word of
+            "" ->
+                Nothing
+
+            value ->
+                Just value
+
+    else
+        Nothing
+
+
+{-| 「mount=out」でポートを辺の上にまたがらせる。既定は in で、
+親の内側に収まる——枠からはみ出さない方が図として落ち着く。
+-}
+parseMount : String -> Maybe String
+parseMount word =
+    if String.startsWith "mount=" word then
+        case String.dropLeft 6 word of
             "" ->
                 Nothing
 

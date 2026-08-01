@@ -491,8 +491,8 @@ minSize node =
     Maybe.withDefault ( 0, 0 ) node.size
 
 
-{-| なぞった大きさを寸法にできる種別か。アイコンは形が固定で、
-セグメントと囲いは接続や中身から導出するので、持たせても意味がない。
+{-| なぞった大きさを寸法にできる種別か。アイコンは形が固定なので
+持たせても意味がない。
 -}
 acceptsSize : String -> Bool
 acceptsSize kind =
@@ -505,6 +505,11 @@ acceptsSize kind =
 
         -- 画像は元の縦横比が分からないので、なぞった矩形に収めてもらう。
         ImageStyle ->
+            True
+
+        -- 囲いは基本中身から決まるが、ポートを並べると下辺がすぐ埋まる。
+        -- 下限を書ければ「もう少し広く」を手で指定できる。
+        GroupStyle ->
             True
 
         -- 寸法を与えたセグメントは細い棒ではなく箱になる。ポートグループのよう
@@ -558,6 +563,8 @@ draft kind size =
     , dir = ""
     , rot = Nothing
     , fill = ""
+    , on = ""
+    , mount = ""
     }
 
 

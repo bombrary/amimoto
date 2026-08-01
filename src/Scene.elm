@@ -184,7 +184,10 @@ build layout graph =
                 Nothing ->
                     Maybe.withDefault ( rowCenterX, rowTopY ) (Dict.get node.id auto)
 
-        loose =
+        ports =
+            List.filter (\n -> Shape.styleFor n.kind == Shape.PortStyle) graph.nodes
+
+        bare =
             graph.nodes
                 |> List.map
                     (\n ->
@@ -194,60 +197,303 @@ build layout graph =
                     )
                 |> Dict.fromList
 
-        bars =
-            graph.nodes
-                |> List.filter (\n -> Shape.styleFor n.kind == Shape.SegmentStyle)
-                |> List.map (\n -> ( n.id, barFor loose graph n ))
-                |> Dict.fromList
+        -- ポートを並べる前に、並べるだけの辺を親に確保させる。
+        -- 四角の親はここで、囲いの親は枠を求めた後で広げる。
+        loose =
+            Dict.map (widenForPorts ports) bare
 
-        groups =
-            graph.nodes
-                |> List.filter (\n -> Shape.styleFor n.kind == Shape.GroupStyle)
-                |> List.map (\n -> ( n.id, groupBoxFor loose bars graph n ))
-                |> Dict.fromList
+        -- 帯の長さはぶら下がるものの位置から決まり、ポートの位置は親の枠から
+        -- 決まる。互いを見ているので一度では答えが出ない——先に置いてから測る。
+        settle previous knownGroups =
+            let
+                placed =
+                    List.foldl (placePort knownGroups previous ports) previous ports
 
-        ports =
-            List.filter (\n -> Shape.styleFor n.kind == Shape.PortStyle) graph.nodes
+                nextBars =
+                    graph.nodes
+                        |> List.filter (\n -> Shape.styleFor n.kind == Shape.SegmentStyle)
+                        |> List.map (\n -> ( n.id, barFor placed graph n ))
+                        |> Dict.fromList
 
-        placements =
-            List.foldl (placePort groups ports) loose ports
+                nextGroups =
+                    graph.nodes
+                        |> List.filter (\n -> Shape.styleFor n.kind == Shape.GroupStyle)
+                        |> List.map (\n -> ( n.id, groupBoxFor placed nextBars graph n ))
+                        |> Dict.fromList
+                        |> Dict.map (stretchForPorts ports)
+            in
+            { placements = placed, bars = nextBars, groups = nextGroups }
+
+        -- 一周目は四角に付いた口が決まる（四角の形は枠に依らない）。
+        -- 二周目で、囲いの枠から決まる口も落ち着く。
+        first =
+            settle loose Dict.empty
     in
-    { placements = placements, bars = bars, groups = groups }
+    settle first.placements first.groups
 
 
-{-| ポートは囲いの外殻に開いた口なので、枠の下辺に乗せる。
-横位置は下辺を均等に割って決める。口は gateway 自身のものなので、
-中身のどれかに寄せる理由がない。
+{-| ポートが付く相手。囲いの { } の中に書けば所属がそのまま相手に
+なるが、on= で名指ししたらそちらが勝つ——四角に付けるときは囲いという
+入れ物がないので、名前で言うしかない。
 -}
-placePort : Dict String GroupBox -> List Dsl.Node -> Dsl.Node -> Dict String Placement -> Dict String Placement
-placePort groups ports node acc =
-    case Dict.get node.group groups of
+portParentOf : Dsl.Node -> String
+portParentOf node =
+    if node.on /= "" then
+        node.on
+
+    else
+        node.group
+
+
+{-| ポートを乗せる辺。at= で t / b / l / r。書かなければ下辺。
+-}
+portSideOf : Dsl.Node -> String
+portSideOf node =
+    case node.at of
+        "t" ->
+            "t"
+
+        "l" ->
+            "l"
+
+        "r" ->
+            "r"
+
+        _ ->
+            "b"
+
+
+{-| ポート同士の間と、両端に入れる隔て。
+-}
+portGap : Float
+portGap =
+    12
+
+
+{-| 辺に沿った向きでのポートの大きさ。
+-}
+portSpan : Bool -> Dsl.Node -> Float
+portSpan horizontal node =
+    let
+        g =
+            Shape.geom node
+    in
+    if horizontal then
+        g.halfWidth * 2
+
+    else
+        g.halfHeight * 2
+
+
+{-| ある辺に並ぶポートが要る長さ。
+-}
+sideDemand : Bool -> List Dsl.Node -> Float
+sideDemand horizontal siblings =
+    case siblings of
+        [] ->
+            0
+
+        _ ->
+            List.sum (List.map (portSpan horizontal) siblings)
+                + portGap
+                * toFloat (List.length siblings + 1)
+
+
+{-| 親が確保すべき幅と高さ。上下の辺が幅を、左右の辺が高さを決める。
+-}
+portDemand : List Dsl.Node -> String -> ( Float, Float )
+portDemand ports parentId =
+    let
+        facing side =
+            List.filter
+                (\n -> portParentOf n == parentId && portSideOf n == side)
+                ports
+    in
+    ( max (sideDemand True (facing "t")) (sideDemand True (facing "b"))
+    , max (sideDemand False (facing "l")) (sideDemand False (facing "r"))
+    )
+
+
+{-| ポートを並べるには狭い四角を太らせる。囲いと違って中身から形が
+決まらないので、ここで直に寸法を押し広げる。
+-}
+widenForPorts : List Dsl.Node -> String -> Placement -> Placement
+widenForPorts ports id placement =
+    case Shape.styleFor placement.node.kind of
+        Shape.PortStyle ->
+            placement
+
+        Shape.GroupStyle ->
+            placement
+
+        _ ->
+            let
+                ( needWidth, needHeight ) =
+                    portDemand ports id
+
+                g =
+                    placement.geom
+            in
+            { placement
+                | geom =
+                    { g
+                        | halfWidth = max g.halfWidth (needWidth / 2)
+                        , halfHeight = max g.halfHeight (needHeight / 2)
+                    }
+            }
+
+
+{-| 囲いの方は中心を保ったまま外へ広げる。中身の位置を動かさずに
+口を並べる場所だけを作る。
+-}
+stretchForPorts : List Dsl.Node -> String -> GroupBox -> GroupBox
+stretchForPorts ports id box =
+    let
+        ( needWidth, needHeight ) =
+            portDemand ports id
+
+        ( left, right ) =
+            widenTo needWidth box.left box.right
+
+        ( top, bottom ) =
+            widenTo needHeight box.top box.bottom
+    in
+    { box | left = left, right = right, top = top, bottom = bottom }
+
+
+{-| ポートが乗る矩形。囲いなら枠、四角なら形そのもの。
+-}
+portParentRect : Dict String GroupBox -> Dict String Placement -> String -> Maybe Box
+portParentRect groups placements id =
+    case Dict.get id groups of
+        Just g ->
+            Just { minX = g.left, minY = g.top, maxX = g.right, maxY = g.bottom }
+
+        Nothing ->
+            Dict.get id placements
+                |> Maybe.map
+                    (\p ->
+                        let
+                            ( x, y ) =
+                                p.pos
+                        in
+                        { minX = x - p.geom.halfWidth
+                        , minY = y - p.geom.halfHeight
+                        , maxX = x + p.geom.halfWidth
+                        , maxY = y + p.geom.halfHeight
+                        }
+                    )
+
+
+{-| 辺に沿った中心位置。余った分を等しく配って詰めるので、幅の違う
+ポートが並んでも重ならない。
+-}
+portSlotCenter : Bool -> List Dsl.Node -> String -> Float -> Float -> Float
+portSlotCenter horizontal siblings id start length =
+    let
+        gap =
+            (length - List.sum (List.map (portSpan horizontal) siblings))
+                / toFloat (List.length siblings + 1)
+
+        walk rest cursor =
+            case rest of
+                [] ->
+                    cursor
+
+                n :: more ->
+                    if n.id == id then
+                        cursor + gap + portSpan horizontal n / 2
+
+                    else
+                        walk more (cursor + gap + portSpan horizontal n)
+    in
+    walk siblings start
+
+
+{-| ポートは親の外殻に開いた口なので、指定された辺に乗せる。既定は
+辺の内側に収め、mount=out なら辺をまたいで外へ半分出す。
+-}
+placePort : Dict String GroupBox -> Dict String Placement -> List Dsl.Node -> Dsl.Node -> Dict String Placement -> Dict String Placement
+placePort groups anchors ports node acc =
+    case portParentRect groups anchors (portParentOf node) of
         Nothing ->
             acc
 
-        Just box ->
+        Just rect ->
             let
+                side =
+                    portSideOf node
+
                 siblings =
-                    List.filter (\n -> n.group == node.group) ports
+                    List.filter
+                        (\n ->
+                            portParentOf n
+                                == portParentOf node
+                                && portSideOf n
+                                == side
+                        )
+                        ports
 
-                slots =
-                    List.length siblings + 1
+                own =
+                    Shape.geom node
 
-                index =
-                    siblings
-                        |> List.indexedMap (\i n -> ( i, n.id ))
-                        |> List.filter (\( _, id ) -> id == node.id)
-                        |> List.head
-                        |> Maybe.map Tuple.first
-                        |> Maybe.withDefault 0
+                -- またがらせない限り、口は辺の内側に丸ごと入る。
+                inset =
+                    node.mount /= "out"
 
-                step =
-                    (box.right - box.left) / toFloat slots
+                alongX =
+                    portSlotCenter True siblings node.id rect.minX (rect.maxX - rect.minX)
 
-                x =
-                    box.left + step * toFloat (index + 1)
+                alongY =
+                    portSlotCenter False siblings node.id rect.minY (rect.maxY - rect.minY)
+
+                pos =
+                    case side of
+                        "t" ->
+                            ( alongX
+                            , rect.minY
+                                + (if inset then
+                                    own.halfHeight
+
+                                   else
+                                    0
+                                  )
+                            )
+
+                        "l" ->
+                            ( rect.minX
+                                + (if inset then
+                                    own.halfWidth
+
+                                   else
+                                    0
+                                  )
+                            , alongY
+                            )
+
+                        "r" ->
+                            ( rect.maxX
+                                - (if inset then
+                                    own.halfWidth
+
+                                   else
+                                    0
+                                  )
+                            , alongY
+                            )
+
+                        _ ->
+                            ( alongX
+                            , rect.maxY
+                                - (if inset then
+                                    own.halfHeight
+
+                                   else
+                                    0
+                                  )
+                            )
             in
-            Dict.update node.id (Maybe.map (\p -> { p | pos = ( x, box.bottom ) })) acc
+            Dict.update node.id (Maybe.map (\p -> { p | pos = pos })) acc
 
 
 barFor : Dict String Placement -> Dsl.Graph -> Dsl.Node -> Bar

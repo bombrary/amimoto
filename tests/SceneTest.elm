@@ -69,6 +69,30 @@ imageWidthOf declaration =
         |> Maybe.map (\box -> box.maxX - box.minX)
 
 
+{-| ポートの矩形。囲いや帯と違って形そのものを見る。
+-}
+portBoxOf : Scene.Scene -> String -> Maybe Scene.Box
+portBoxOf scene id =
+    Scene.boxOf scene id
+
+
+{-| 下辺に口を 2 つ並べた囲い。中身の位置を固定して、枠が中身から
+決まるところを揃えておく。
+-}
+groupWithPorts : Scene.Scene
+groupWithPorts =
+    sceneOf
+        (String.join "\n"
+            [ "group g \"まとまり\" {"
+            , "    box a"
+            , "    port p1 \"1\""
+            , "    port p2 \"2\""
+            , "}"
+            ]
+        )
+        [ ( "a", ( 400, 200 ) ) ]
+
+
 {-| 配置を書かず、自動配置だけで組んだ場面。
 -}
 autoScene : String -> Scene.Scene
@@ -292,5 +316,112 @@ suite =
 
                         _ ->
                             Expect.fail "図形が置かれていない"
+            ]
+        , describe "ポート"
+            [ test "囲いの中に書けばその囲いの下辺に入る" <|
+                \_ ->
+                    case ( portBoxOf groupWithPorts "p1", Scene.boxOf groupWithPorts "g" ) of
+                        ( Just opening, Just frame ) ->
+                            Expect.all
+                                [ \_ -> Expect.atMost frame.maxY opening.maxY
+                                , \_ -> Expect.atLeast frame.minX opening.minX
+                                ]
+                                ()
+
+                        _ ->
+                            Expect.fail "ポートが置かれていない"
+            , test "同じ辺のポート同士は重ならない" <|
+                \_ ->
+                    case ( portBoxOf groupWithPorts "p1", portBoxOf groupWithPorts "p2" ) of
+                        ( Just first, Just second ) ->
+                            Expect.lessThan second.minX first.maxX
+
+                        _ ->
+                            Expect.fail "ポートが置かれていない"
+            , test "四角を on= で名指しすればその中に入る" <|
+                \_ ->
+                    let
+                        scene =
+                            sceneOf "box sw \"スイッチ\" 240x120\nport p1 \"1\" on=sw"
+                                [ ( "sw", ( 400, 300 ) ), ( "p1", ( 0, 0 ) ) ]
+                    in
+                    case ( portBoxOf scene "p1", Scene.boxOf scene "sw" ) of
+                        ( Just opening, Just parent ) ->
+                            Expect.all
+                                [ \_ -> Expect.atMost parent.maxY opening.maxY
+                                , \_ -> Expect.atLeast parent.minY opening.minY
+                                ]
+                                ()
+
+                        _ ->
+                            Expect.fail "ポートが置かれていない"
+            , test "mount=out なら辺をまたいで外へ出る" <|
+                \_ ->
+                    let
+                        scene =
+                            sceneOf "box sw 240x120\nport p1 \"1\" on=sw mount=out"
+                                [ ( "sw", ( 400, 300 ) ), ( "p1", ( 0, 0 ) ) ]
+                    in
+                    case ( portBoxOf scene "p1", Scene.boxOf scene "sw" ) of
+                        ( Just opening, Just parent ) ->
+                            Expect.greaterThan parent.maxY opening.maxY
+
+                        _ ->
+                            Expect.fail "ポートが置かれていない"
+            , test "at=l なら左辺に寄る" <|
+                \_ ->
+                    let
+                        scene =
+                            sceneOf "box sw 240x120\nport p1 \"1\" on=sw at=l"
+                                [ ( "sw", ( 400, 300 ) ), ( "p1", ( 0, 0 ) ) ]
+                    in
+                    case ( portBoxOf scene "p1", Scene.boxOf scene "sw" ) of
+                        ( Just opening, Just parent ) ->
+                            Expect.within (Expect.Absolute 0.001) parent.minX opening.minX
+
+                        _ ->
+                            Expect.fail "ポートが置かれていない"
+            , test "帯はポートを置いた後の位置まで伸びる" <|
+                \_ ->
+                    let
+                        scene =
+                            sceneOf
+                                (String.join "\n"
+                                    [ "cloud c"
+                                    , "box sw 240x120"
+                                    , "port p1 \"1\" on=sw"
+                                    , "segment s"
+                                    , "c -- s"
+                                    , "p1 -- s"
+                                    ]
+                                )
+                                [ ( "c", ( 180, 780 ) )
+                                , ( "sw", ( 860, 740 ) )
+                                , ( "s", ( 400, 420 ) )
+
+                                -- 口は親の辺へ移るので、この座標は捨てられる。
+                                -- 帯がこちらを見ていたら左に短く留まる。
+                                , ( "p1", ( 0, 0 ) )
+                                ]
+                    in
+                    case ( Dict.get "s" scene.bars, portBoxOf scene "p1" ) of
+                        ( Just bar, Just opening ) ->
+                            Expect.atLeast ((opening.minX + opening.maxX) / 2) bar.right
+
+                        _ ->
+                            Expect.fail "帯かポートが置かれていない"
+            , test "並べきれない四角はポートの分だけ広がる" <|
+                \_ ->
+                    let
+                        narrow =
+                            sceneOf "box sw 60x60\nport p1 \"1\" on=sw\nport p2 \"2\" on=sw\nport p3 \"3\" on=sw"
+                                [ ( "sw", ( 400, 300 ) ) ]
+                    in
+                    case Scene.boxOf narrow "sw" of
+                        Just parent ->
+                            Expect.greaterThan 60 (parent.maxX - parent.minX)
+
+                        Nothing ->
+                            Expect.fail "四角が置かれていない"
             ]
         ]

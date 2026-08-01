@@ -12,7 +12,7 @@ plainEdge from to =
 
 node : String -> String -> String -> Dsl.Node
 node kind id label =
-    { id = id, kind = kind, label = label, color = "", group = "", size = Nothing, weight = Nothing, link = Nothing, shape = "", at = "", dir = "", rot = Nothing, fill = "" }
+    { id = id, kind = kind, label = label, color = "", group = "", size = Nothing, weight = Nothing, link = Nothing, shape = "", at = "", dir = "", rot = Nothing, fill = "", on = "", mount = "" }
 
 
 sized : ( Float, Float ) -> Dsl.Node -> Dsl.Node
@@ -52,6 +52,8 @@ suite =
                                     , dir = ""
                                     , rot = Nothing
                                     , fill = ""
+                                    , on = ""
+                                    , mount = ""
                                     }
                                 ]
                             , edges = []
